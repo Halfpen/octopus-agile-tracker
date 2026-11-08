@@ -109,6 +109,7 @@ small.fine{color:var(--muted);font-size:.78rem;display:block;margin-top:8px}
         <label>EDF 日間價 p/kWh（06:00–23:00）<input id="edfDay" type="number" step="0.001" value="37.24"></label>
         <label>EDF 夜間價 p/kWh（23:00–06:00）<input id="edfNight" type="number" step="0.001" value="6.66"></label>
         <label>EDF standing charge p/日<input id="edfStand" type="number" step="0.001" value="45.68"></label>
+        <label>Smart Charging 時段（23:00–06:00 以外）全屋按夜間價計<select id="smartOffPeak"><option value="no">唔計（等 EDF 確認）</option><option value="yes">計（條款第 12 條）</option></select></label>
         <label style="grid-column:1/-1;display:flex;gap:8px;align-items:center;color:var(--ink)"><input id="remember" type="checkbox" checked> 喺呢部機記住設定（API key 只存喺你自己瀏覽器）</label>
         <div class="row" style="grid-column:1/-1"><button class="primary" type="submit">儲存並載入帳單</button></div>
       </form>
@@ -130,17 +131,17 @@ small.fine{color:var(--muted);font-size:.78rem;display:block;margin-top:8px}
 
   <section class="panel" id="dayPanel" hidden>
     <h2 id="dayTitle">半小時明細</h2>
-    <div class="legend"><span><i style="background:var(--elec)"></i>用電 kWh</span><span><i style="background:var(--accent)"></i>電價 p/kWh</span></div>
+    <div class="legend"><span><i style="background:var(--elec)"></i>用電 kWh</span><span><i style="background:var(--cheap)"></i>Tesla 充電中</span><span><i style="background:var(--accent)"></i>電價 p/kWh</span></div>
     <div class="scroll"><svg class="chart" id="dayChart"></svg></div>
   </section>
 
   <section class="panel" id="tablePanel" hidden>
     <h2>每日明細（撳一行睇半小時用電）</h2>
     <div class="scroll"><table>
-      <thead><tr><th>日期</th><th>電 kWh</th><th>電均價 p</th><th>電 £</th><th>IOG £</th><th>Agile £</th><th>燃氣 kWh</th><th>燃氣 £</th><th>合計 £</th></tr></thead>
+      <thead><tr><th>日期</th><th>電 kWh</th><th>電均價 p</th><th>電 £</th><th>IOG £</th><th>Agile £</th><th>充電 kWh</th><th>燃氣 kWh</th><th>燃氣 £</th><th>合計 £</th></tr></thead>
       <tbody id="dayRows"></tbody>
     </table></div>
-    <small class="fine">金額已包括 standing charge 同 VAT，未計 Saving Sessions / Weekend Happy Hour 等 credit。IOG 一欄用同一批半小時讀數，按設定入面嘅 IOG 價錢重計，並假設 Tesla 充電全部改喺夜間價時段；超充開支冇計入。EDF 期間嘅電錶讀數嚟自 Bright（Glowmarkt），按設定入面嘅 EDF 價錢計；Agile 一欄係同一批讀數按當日 Agile 電價重計，用嚟比較。EDF Smart Charging 額外嘅平價時段冇計入。智能電錶數據一般遲大約一日先上到 API。</small>
+    <small class="fine">金額已包括 standing charge 同 VAT，未計 Saving Sessions / Weekend Happy Hour 等 credit。IOG 一欄用同一批半小時讀數，按設定入面嘅 IOG 價錢重計，並假設 Tesla 充電全部改喺夜間價時段；超充開支冇計入。EDF 期間嘅電錶讀數嚟自 Bright（Glowmarkt），按設定入面嘅 EDF 價錢計；Agile 一欄係同一批讀數按當日 Agile 電價重計，用嚟比較。「充電 kWh」係按用電模式估計 Tesla 幾時充緊電（連續 1.5 個鐘以上、每半小時用電接近充電器功率）；EDF Smart Charging 喺 23:00–06:00 以外嘅時段，要喺設定開咗先會按夜間價計。智能電錶數據一般遲大約一日先上到 API。</small>
   </section>
 </div>
 
@@ -183,7 +184,7 @@ const shortDate = key => { const [, m, d] = key.split('-'); return `${+d}/${+m}`
 const weekday = key => '日一二三四五六'[new Date(key + 'T12:00:00Z').getUTCDay()];
 
 /* ---------- settings ---------- */
-const FIELDS = ['key', 'account', 'startDay', 'gasUnit', 'cv', 'vatDate', 'vatBefore', 'vatAfter', 'gasVat', 'iogNight', 'iogDay', 'iogStand', 'chargerKw', 'brightUser', 'edfStart', 'edfDay', 'edfNight', 'edfStand'];
+const FIELDS = ['key', 'account', 'startDay', 'gasUnit', 'cv', 'vatDate', 'vatBefore', 'vatAfter', 'gasVat', 'iogNight', 'iogDay', 'iogStand', 'chargerKw', 'brightUser', 'edfStart', 'edfDay', 'edfNight', 'edfStand', 'smartOffPeak'];
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('agileTracker') || 'null');
@@ -297,6 +298,20 @@ async function brightElectricity(from, to) {
   return out;
 }
 
+// Mark half hours where the Tesla is charging: a run of at least 1.5 hours drawing about the charger's
+// power on top of the house. Shorter bursts are more likely an oven or tumble dryer.
+function markCharging(slots) {
+  const evSlot = (+S.chargerKw || 0) / 2;
+  if (!evSlot) return;
+  const hot = s => s.kwh >= evSlot * 0.8 + MIN_HOUSE;
+  for (let i = 0; i < slots.length;) {
+    let j = i;
+    while (j < slots.length && hot(slots[j]) && (j === i || slots[j].t - slots[j - 1].t === 30 * 60e3)) j++;
+    if (j - i >= 3) for (let n = i; n < j; n++) slots[n].ev = Math.min(evSlot, slots[n].kwh - MIN_HOUSE);
+    i = Math.max(j, i + 1);
+  }
+}
+
 // EDF Go Electric days from Bright readings, plus the same usage priced on Agile for comparison
 async function computeEdf(c, from) {
   const to = midnight(c.end);
@@ -306,16 +321,20 @@ async function computeEdf(c, from) {
     fetchRates('electricity', agileTariff, 'standard-unit-rates', from, to).catch(() => [])
   ]);
   const day = +S.edfDay || 0, night = +S.edfNight || 0, stand = +S.edfStand || 0;
+  markCharging(slots);
   const days = {};
   let last = 0;
   for (const s of slots) {
     const k = dayKey(s.t), hm = fmtHM.format(s.t);
-    const rate = hm >= '23:00' || hm < '06:00' ? night : day; // Go Electric off-peak is 23:00–06:00
+    const offPeak = hm >= '23:00' || hm < '06:00'; // Go Electric off-peak is 23:00–06:00
+    // Smart Charging terms clause 12: the whole home gets the off-peak rate while EDF smart-charges the car
+    const rate = offPeak || (s.ev && S.smartOffPeak === 'yes') ? night : day;
     const a = lookup(agile, s.t);
-    const d = days[k] || (days[k] = {kwh: 0, energy: 0, agileEnergy: 0, agileSlots: 0, slots: []});
+    const d = days[k] || (days[k] = {kwh: 0, energy: 0, agileEnergy: 0, agileSlots: 0, evKwh: 0, smartSlots: 0, slots: []});
     d.kwh += s.kwh; d.energy += s.kwh * rate;
+    if (s.ev) { d.evKwh += s.ev; if (!offPeak) d.smartSlots++; }
     if (a != null) { d.agileEnergy += s.kwh * a * (1 + elecVat(S, k) / 100); d.agileSlots++; }
-    d.slots.push({t: s.t, kwh: s.kwh, rate, agile: a});
+    d.slots.push({t: s.t, kwh: s.kwh, rate, agile: a, ev: s.ev});
     last = Math.max(last, s.t + 30 * 60e3);
   }
   for (const k in days) {
@@ -547,6 +566,8 @@ function renderBill() {
   const recent = done.slice(-7), perDay = recent.length ? recent.reduce((a, r) => a + r.total, 0) / recent.length : 0;
   const iogTot = sum(r => r.e ? r.e.iog : 0), iogDiff = iogTot - eTot;
   const cmp = done.filter(r => r.e && r.e.agile != null);
+  const evDays = done.filter(r => r.e && r.e.evKwh != null);
+  const evKwh = evDays.reduce((a, r) => a + r.e.evKwh, 0), smartH = evDays.reduce((a, r) => a + r.e.smartSlots, 0) / 2;
   const agTot = cmp.reduce((a, r) => a + r.e.agile, 0), agDiff = agTot - cmp.reduce((a, r) => a + r.e.total, 0);
   const remaining = rows.length - done.length;
   const proj = tot + perDay * remaining;
@@ -557,6 +578,7 @@ function renderBill() {
     kpi('電', gbp(eTot), `${eKwh.toFixed(1)} kWh`),
     kpi('燃氣', gbp(gTot), `${gKwh.toFixed(1)} kWh`),
     kpi('如果用 IOG', eTot ? gbp(iogTot) : '—', eTot ? `電費比而家 ${iogDiff > 0 ? '貴' : '平'} ${gbp(Math.abs(iogDiff))}` : ''),
+    ...(evDays.length ? [kpi('Tesla 充電（估算）', evKwh.toFixed(1) + ' kWh', smartH ? `其中 ${smartH} 個鐘喺 23:00–06:00 以外${S.smartOffPeak === 'yes' ? '，已按夜間價計' : '，暫按日間價計'}` : '全部喺 23:00–06:00')] : []),
     ...(cmp.length ? [kpi('如果仲用 Agile', gbp(agTot), `${cmp.length} 日 EDF 用電按 Agile 計：${agDiff > 0 ? '貴' : '平'} ${gbp(Math.abs(agDiff))}（${agDiff > 0 ? 'EDF 著數' : 'Agile 著數'}）`)] : []),
     kpi('你嘅電均價', wavg ? wavg.toFixed(2) + 'p' : '—', pavg ? `同期 Agile 簡單平均 ${pavg.toFixed(2)}p（${diff <= 0 ? '平' : '貴'} ${Math.abs(diff).toFixed(0)}%）· 未計VAT` : '未計VAT')
   ].join('');
@@ -564,9 +586,9 @@ function renderBill() {
   $('dayRows').innerHTML = done.slice().reverse().map(r => {
     const e = r.e, g = r.g;
     return `<tr data-k="${r.k}"${r.k === selectedDay ? ' class="sel"' : ''}><td>${shortDate(r.k)}（${weekday(r.k)}）</td>
-      <td>${e ? e.kwh.toFixed(2) : '—'}</td><td>${e && e.kwh ? (e.energy / e.kwh).toFixed(2) : '—'}</td><td>${e ? e.total.toFixed(2) : '—'}</td><td>${e ? e.iog.toFixed(2) : '—'}</td><td>${e && e.agile != null ? e.agile.toFixed(2) : '—'}</td>
+      <td>${e ? e.kwh.toFixed(2) : '—'}</td><td>${e && e.kwh ? (e.energy / e.kwh).toFixed(2) : '—'}</td><td>${e ? e.total.toFixed(2) : '—'}</td><td>${e ? e.iog.toFixed(2) : '—'}</td><td>${e && e.agile != null ? e.agile.toFixed(2) : '—'}</td><td>${e && e.evKwh != null ? e.evKwh.toFixed(1) + (e.smartSlots ? `（${e.smartSlots / 2}h 喺平價時段外）` : '') : '—'}</td>
       <td>${g ? g.kwh.toFixed(1) : '—'}</td><td>${g ? g.total.toFixed(2) : '—'}</td><td><b>${r.total.toFixed(2)}</b></td></tr>`;
-  }).join('') || '<tr><td colspan="9">本期未有數據</td></tr>';
+  }).join('') || '<tr><td colspan="10">本期未有數據</td></tr>';
   ['billPanel', 'tablePanel'].forEach(id => $(id).hidden = false);
   const pick = (selectedDay && E && E.days[selectedDay]) ? selectedDay : (done.length ? done[done.length - 1].k : null);
   if (pick) showDay(pick); else $('dayPanel').hidden = true;
@@ -620,7 +642,7 @@ function showDay(k) {
   axisY(0, kmax, kmax > 2 ? 1 : 0.5).forEach(v => { g += `<text x="${L - 4}" y="${yk(v) + 3}" text-anchor="end">${v}</text>`; });
   slots.forEach((s, i) => {
     const x = L + i * bw;
-    g += `<rect x="${x + 1}" y="${yk(s.kwh)}" width="${Math.max(1, bw - 2)}" height="${yk(0) - yk(s.kwh)}" fill="var(--elec)"><title>${fmtHM.format(s.t)} ${s.kwh.toFixed(2)} kWh @ ${(s.rate * vatF).toFixed(2)}p = ${(s.kwh * s.rate * vatF).toFixed(2)}p</title></rect>`;
+    g += `<rect x="${x + 1}" y="${yk(s.kwh)}" width="${Math.max(1, bw - 2)}" height="${yk(0) - yk(s.kwh)}" fill="${s.ev ? 'var(--cheap)' : 'var(--elec)'}"><title>${fmtHM.format(s.t)}${s.ev ? ' 充電中' : ''} ${s.kwh.toFixed(2)} kWh @ ${(s.rate * vatF).toFixed(2)}p = ${(s.kwh * s.rate * vatF).toFixed(2)}p</title></rect>`;
     const hm = fmtHM.format(s.t);
     if (hm.endsWith(':00') && +hm.slice(0, 2) % 3 === 0) g += `<text x="${x}" y="${H - 8}">${hm}</text>`;
   });
