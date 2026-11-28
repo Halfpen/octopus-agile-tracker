@@ -109,6 +109,9 @@ small.fine{color:var(--muted);font-size:.78rem;display:block;margin-top:8px}
         <label>EDF 日間價 p/kWh（06:00–23:00）<input id="edfDay" type="number" step="0.001" value="36.70"></label>
         <label>EDF 夜間價 p/kWh（23:00–06:00）<input id="edfNight" type="number" step="0.001" value="6.66"></label>
         <label>EDF standing charge p/日<input id="edfStand" type="number" step="0.001" value="50.83"></label>
+        <label>燃氣轉 Fuse 日期（之後用 Bright 燃氣讀數）<input id="fuseStart" type="date" value="2026-12-26"></label>
+        <label>Fuse 燃氣單價 p/kWh<input id="fuseUnit" type="number" step="0.001" value="8.70"></label>
+        <label>Fuse 燃氣 standing charge p/日<input id="fuseStand" type="number" step="0.001" value="14.04"></label>
         <label>Smart Charging 時段（23:00–06:00 以外）全屋按夜間價計<select id="smartOffPeak"><option value="no">唔計（等 EDF 確認）</option><option value="yes">計（條款第 12 條）</option></select></label>
         <label style="grid-column:1/-1;display:flex;gap:8px;align-items:center;color:var(--ink)"><input id="remember" type="checkbox" checked> 喺呢部機記住設定（API key 只存喺你自己瀏覽器）</label>
         <div class="row" style="grid-column:1/-1"><button class="primary" type="submit">儲存並載入帳單</button></div>
@@ -141,7 +144,7 @@ small.fine{color:var(--muted);font-size:.78rem;display:block;margin-top:8px}
       <thead><tr><th>日期</th><th>電 kWh</th><th>電均價 p</th><th>電 £</th><th>IOG £</th><th>Agile £</th><th>充電 kWh</th><th>燃氣 kWh</th><th>燃氣 £</th><th>合計 £</th></tr></thead>
       <tbody id="dayRows"></tbody>
     </table></div>
-    <small class="fine">金額已包括 standing charge 同 VAT，未計 Saving Sessions / Weekend Happy Hour 等 credit。IOG 一欄用同一批半小時讀數，按設定入面嘅 IOG 價錢重計，並假設 Tesla 充電全部改喺夜間價時段；超充開支冇計入。EDF 期間嘅電錶讀數嚟自 Bright（Glowmarkt），按設定入面嘅 EDF 價錢計；Agile 一欄係同一批讀數按當日 Agile 電價重計，用嚟比較。「充電 kWh」係按用電模式估計 Tesla 幾時充緊電（連續 1.5 個鐘以上、每半小時用電接近充電器功率）；EDF Smart Charging 喺 23:00–06:00 以外嘅時段，要喺設定開咗先會按夜間價計。智能電錶數據一般遲大約一日先上到 API。</small>
+    <small class="fine">金額已包括 standing charge 同 VAT，未計 Saving Sessions / Weekend Happy Hour 等 credit。IOG 一欄用同一批半小時讀數，按設定入面嘅 IOG 價錢重計，並假設 Tesla 充電全部改喺夜間價時段；超充開支冇計入。EDF 期間嘅電錶讀數嚟自 Bright（Glowmarkt），按設定入面嘅 EDF 價錢計；Agile 一欄係同一批讀數按當日 Agile 電價重計，用嚟比較。「充電 kWh」係按用電模式估計 Tesla 幾時充緊電（連續 1.5 個鐘以上、每半小時用電接近充電器功率）；EDF Smart Charging 喺 23:00–06:00 以外嘅時段，要喺設定開咗先會按夜間價計。轉 Fuse 之後嘅燃氣用量嚟自 Bright，按設定入面嘅 Fuse 價錢計。智能電錶數據一般遲大約一日先上到 API。</small>
   </section>
 </div>
 
@@ -184,7 +187,7 @@ const shortDate = key => { const [, m, d] = key.split('-'); return `${+d}/${+m}`
 const weekday = key => '日一二三四五六'[new Date(key + 'T12:00:00Z').getUTCDay()];
 
 /* ---------- settings ---------- */
-const FIELDS = ['key', 'account', 'startDay', 'gasUnit', 'cv', 'vatDate', 'vatBefore', 'vatAfter', 'gasVat', 'iogNight', 'iogDay', 'iogStand', 'chargerKw', 'brightUser', 'edfStart', 'edfDay', 'edfNight', 'edfStand', 'smartOffPeak'];
+const FIELDS = ['key', 'account', 'startDay', 'gasUnit', 'cv', 'vatDate', 'vatBefore', 'vatAfter', 'gasVat', 'iogNight', 'iogDay', 'iogStand', 'chargerKw', 'brightUser', 'edfStart', 'edfDay', 'edfNight', 'edfStand', 'smartOffPeak', 'fuseStart', 'fuseUnit', 'fuseStand'];
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('agileTracker') || 'null');
@@ -229,7 +232,8 @@ function iogCost(e) {
 const GLOW = 'https://api.glowmarkt.com/api/v0-1';
 const GLOW_APP = 'b0f1b774-a586-4f72-9edd-27ead8aa7a8d'; // the Bright app's public application id
 const AGILE_STAND = 47.60; // Agile standing charge p/day on the last Octopus bill
-let BRIGHT = null, BRIGHT_RES = null, agileErr = '';
+let BRIGHT = null, agileErr = '';
+const BRIGHT_RES = {};
 
 async function brightToken() {
   let saved = BRIGHT;
@@ -265,8 +269,10 @@ async function glow(path) {
   }
   return r.json();
 }
-async function brightElectricity(from, to) {
-  if (!BRIGHT_RES) {
+const brightElectricity = (from, to) => brightReadings('electricity', from, to);
+
+async function brightReadings(fuel, from, to) {
+  if (!BRIGHT_RES[fuel]) {
     const ves = await glow('/virtualentity');
     const list = Array.isArray(ves) ? ves : [];
     let all = list.flatMap(v => v.resources || []);
@@ -275,31 +281,53 @@ async function brightElectricity(from, to) {
       const detail = await Promise.all(list.map(v => glow(`/virtualentity/${v.veId}/resources`).catch(() => null)));
       all = detail.flatMap(d => (d && d.resources) || []);
     }
-    const isElec = r => r.classifier === 'electricity.consumption' ||
-      (!r.classifier && /electricity/i.test(r.name || '') && /consumption/i.test(r.name || '') && !/cost/i.test(r.name || ''));
-    const res = all.find(isElec) ||
-      all.find(r => /^electricity\.consumption/.test(r.classifier || '') && !/cost/.test(r.classifier));
+    const name = r => r.name || '';
+    const matches = r => r.classifier === `${fuel}.consumption` ||
+      (!r.classifier && new RegExp(fuel, 'i').test(name(r)) && /consumption/i.test(name(r)) && !/cost/i.test(name(r)));
+    const res = all.find(matches) ||
+      all.find(r => (r.classifier || '').startsWith(`${fuel}.consumption`) && !/cost|m3/.test(r.classifier));
+    const label = fuel === 'gas' ? '燃氣錶' : '電錶';
     if (!res) {
       const found = all.map(r => [r.classifier, r.name].filter(Boolean).join(' / ')).filter(Boolean);
       throw new Error(found.length
-        ? `Bright 戶口有讀數資料，但搵唔到電錶用電：${found.join('、')}`
-        : `Bright 戶口暫時未有電錶資料（${Array.isArray(ves) ? ves.length : 0} 個裝置）。新開戶通常要等一至幾日先連接到電錶。`);
+        ? `Bright 戶口有讀數資料，但搵唔到${label}用量：${found.join('、')}`
+        : `Bright 戶口暫時未有${label}資料（${list.length} 個裝置）。新開戶通常要等一至幾日先連接到電錶。`);
     }
-    BRIGHT_RES = res.resourceId;
-    glow(`/resource/${BRIGHT_RES}/catchup`).catch(() => {}); // ask Glowmarkt to pull the latest readings from the meter
+    BRIGHT_RES[fuel] = res.resourceId;
+    glow(`/resource/${res.resourceId}/catchup`).catch(() => {}); // ask Glowmarkt to pull the latest readings from the meter
   }
   const iso = ms => new Date(ms).toISOString().slice(0, 19);
   const byTime = new Map();
   to = Math.min(to, Math.floor(Date.now() / 1800e3) * 1800e3); // Glowmarkt rejects ranges that end in the future
   for (let a = from; a < to; a += 7 * DAY) { // half-hourly readings are capped at about 10 days per request
     const b = Math.min(to, a + 7 * DAY);
-    const j = await glow(`/resource/${BRIGHT_RES}/readings?from=${iso(a)}&to=${iso(b - 1000)}&period=PT30M&offset=0&function=sum`);
+    const j = await glow(`/resource/${BRIGHT_RES[fuel]}/readings?from=${iso(a)}&to=${iso(b - 1000)}&period=PT30M&offset=0&function=sum`);
     for (const [ts, v] of j.data || []) if (ts * 1000 >= from && ts * 1000 < to) byTime.set(ts * 1000, +v || 0);
   }
   const out = [...byTime].sort((x, y) => x[0] - y[0]).map(([t, kwh]) => ({t, kwh}));
   // Glowmarkt fills slots it has no reading for yet with 0, so drop the trailing run of them
   while (out.length && out[out.length - 1].kwh === 0) out.pop();
   return out;
+}
+
+// Fuse gas days from Bright readings (kWh), priced as charged
+async function computeFuseGas(c, from) {
+  const slots = await brightReadings('gas', from, midnight(c.end));
+  const unit = +S.fuseUnit || 0, stand = +S.fuseStand || 0;
+  const days = {};
+  let last = 0;
+  for (const s of slots) {
+    const k = dayKey(s.t);
+    const d = days[k] || (days[k] = {kwh: 0, energy: 0, slots: []});
+    d.kwh += s.kwh; d.energy += s.kwh * unit;
+    last = Math.max(last, s.t + 30 * 60e3);
+  }
+  for (const k in days) {
+    const d = days[k];
+    d.stand = stand; d.vat = 0;
+    d.total = (d.energy + d.stand) / 100;
+  }
+  return {days, missing: 0, last};
 }
 
 // Mark half hours where the Tesla is charging: a run of at least 1.5 hours drawing about the charger's
@@ -537,11 +565,16 @@ async function loadBill() {
   agileErr = '';
   const edfFrom = S.brightUser && S.edfStart ? midnight(S.edfStart) : Infinity;
   const octEnd = Math.min(ACCOUNT.elecEnd ?? Infinity, edfFrom);
-  const [O, B, G] = await Promise.all([
+  const fuseFrom = S.brightUser && S.fuseStart ? midnight(S.fuseStart) : Infinity;
+  const [O, B, OG, FG] = await Promise.all([
     ACCOUNT.elec && midnight(c.start) < octEnd ? computeFuel('electricity', ACCOUNT.elec, c, octEnd) : null,
     edfFrom < midnight(c.end) ? computeEdf(c, Math.max(edfFrom, midnight(c.start))).catch(e => { brightErr = e.message; return null; }) : null,
-    ACCOUNT.gas ? computeFuel('gas', ACCOUNT.gas, c) : null
+    ACCOUNT.gas && midnight(c.start) < fuseFrom ? computeFuel('gas', ACCOUNT.gas, c, fuseFrom) : null,
+    fuseFrom < midnight(c.end) && fuseFrom <= Date.now()
+      ? computeFuseGas(c, Math.max(fuseFrom, midnight(c.start))).catch(e => { brightErr = brightErr || e.message; return null; }) : null
   ]);
+  const G = OG || FG ? {days: {...(OG && OG.days), ...(FG && FG.days)}, missing: OG ? OG.missing : 0,
+    last: Math.max(OG ? OG.last : 0, FG ? FG.last : 0)} : null;
   const E = O || B ? {days: {...(O && O.days), ...(B && B.days)}, missing: O ? O.missing : 0,
     last: Math.max(O ? O.last : 0, B ? B.last : 0)} : null;
   const keys = [];
