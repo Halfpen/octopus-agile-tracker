@@ -259,7 +259,10 @@ async function glow(path) {
     try { localStorage.removeItem('agileTrackerBright'); } catch {}
     throw new Error('Bright 登入已過期，請喺設定重新輸入密碼。');
   }
-  if (!r.ok) throw new Error('Bright API 回覆錯誤 ' + r.status);
+  if (!r.ok) {
+    const body = (await r.text().catch(() => '')).slice(0, 160);
+    throw new Error(`Bright API 回覆錯誤 ${r.status}（${path.split('?')[0].replace(/[0-9a-f-]{20,}/g, '…')}）${body ? '：' + body : ''}`);
+  }
   return r.json();
 }
 async function brightElectricity(from, to) {
@@ -287,8 +290,9 @@ async function brightElectricity(from, to) {
   }
   const iso = ms => new Date(ms).toISOString().slice(0, 19);
   const byTime = new Map();
-  for (let a = from; a < to; a += 10 * DAY) { // half-hourly readings are limited to 10 days per request
-    const b = Math.min(to, a + 10 * DAY);
+  to = Math.min(to, Math.floor(Date.now() / 1800e3) * 1800e3); // Glowmarkt rejects ranges that end in the future
+  for (let a = from; a < to; a += 7 * DAY) { // half-hourly readings are capped at about 10 days per request
+    const b = Math.min(to, a + 7 * DAY);
     const j = await glow(`/resource/${BRIGHT_RES}/readings?from=${iso(a)}&to=${iso(b - 1000)}&period=PT30M&offset=0&function=sum`);
     for (const [ts, v] of j.data || []) if (ts * 1000 >= from && ts * 1000 < to) byTime.set(ts * 1000, +v || 0);
   }
