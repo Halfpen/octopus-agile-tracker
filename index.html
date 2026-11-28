@@ -106,9 +106,9 @@ small.fine{color:var(--muted);font-size:.78rem;display:block;margin-top:8px}
         <label>Bright 帳號（電郵）<input id="brightUser" type="email" autocomplete="username" placeholder="用 Bright app 攞電錶讀數"></label>
         <label>Bright 密碼（只用嚟登入，唔會儲存）<input id="brightPass" type="password" autocomplete="current-password"></label>
         <label>EDF 開始供電日期<input id="edfStart" type="date" value="2026-11-05"></label>
-        <label>EDF 日間價 p/kWh（06:00–23:00）<input id="edfDay" type="number" step="0.001" value="37.24"></label>
+        <label>EDF 日間價 p/kWh（06:00–23:00）<input id="edfDay" type="number" step="0.001" value="36.70"></label>
         <label>EDF 夜間價 p/kWh（23:00–06:00）<input id="edfNight" type="number" step="0.001" value="6.66"></label>
-        <label>EDF standing charge p/日<input id="edfStand" type="number" step="0.001" value="45.68"></label>
+        <label>EDF standing charge p/日<input id="edfStand" type="number" step="0.001" value="50.83"></label>
         <label>Smart Charging 時段（23:00–06:00 以外）全屋按夜間價計<select id="smartOffPeak"><option value="no">唔計（等 EDF 確認）</option><option value="yes">計（條款第 12 條）</option></select></label>
         <label style="grid-column:1/-1;display:flex;gap:8px;align-items:center;color:var(--ink)"><input id="remember" type="checkbox" checked> 喺呢部機記住設定（API key 只存喺你自己瀏覽器）</label>
         <div class="row" style="grid-column:1/-1"><button class="primary" type="submit">儲存並載入帳單</button></div>
@@ -229,7 +229,7 @@ function iogCost(e) {
 const GLOW = 'https://api.glowmarkt.com/api/v0-1';
 const GLOW_APP = 'b0f1b774-a586-4f72-9edd-27ead8aa7a8d'; // the Bright app's public application id
 const AGILE_STAND = 47.60; // Agile standing charge p/day on the last Octopus bill
-let BRIGHT = null, BRIGHT_RES = null;
+let BRIGHT = null, BRIGHT_RES = null, agileErr = '';
 
 async function brightToken() {
   let saved = BRIGHT;
@@ -322,8 +322,10 @@ async function computeEdf(c, from) {
   const agileTariff = tariffCode.includes('AGILE') ? tariffCode : `E-1R-${DEFAULT_PRODUCT}-${DEFAULT_REGION}`;
   const [slots, agile] = await Promise.all([
     brightElectricity(from, to),
-    fetchRates('electricity', agileTariff, 'standard-unit-rates', from, to).catch(() => [])
+    fetchRates('electricity', agileTariff, 'standard-unit-rates', from, to)
+      .catch(e => { agileErr = `攞唔到 Agile 電價做比較（${agileTariff}）：${e.message}`; return []; })
   ]);
+  if (!agileErr && slots.length && !agile.length) agileErr = `Octopus 冇回傳 ${agileTariff} 嘅 Agile 電價，暫時冇得比較。`;
   const day = +S.edfDay || 0, night = +S.edfNight || 0, stand = +S.edfStand || 0;
   markCharging(slots);
   const days = {};
@@ -530,6 +532,7 @@ async function loadBill() {
   $('next').disabled = shift >= 0;
   setStatus('載入讀數中…');
   let brightErr = '';
+  agileErr = '';
   const edfFrom = S.brightUser && S.edfStart ? midnight(S.edfStart) : Infinity;
   const octEnd = Math.min(ACCOUNT.elecEnd ?? Infinity, edfFrom);
   const [O, B, G] = await Promise.all([
@@ -550,7 +553,7 @@ async function loadBill() {
   const last = Math.max(E ? E.last : 0, G ? G.last : 0);
   setStatus(last ? '數據更新至 ' + fmtStamp.format(last) : '本期未有數據');
   const miss = (E ? E.missing : 0) + (G ? G.missing : 0);
-  showMsg(brightErr || (miss ? `有 ${miss} 個時段搵唔到對應電價，未計入。` : ''), !!brightErr);
+  showMsg(brightErr || agileErr || (miss ? `有 ${miss} 個時段搵唔到對應電價，未計入。` : ''), !!(brightErr || agileErr));
 }
 
 function renderBill() {
