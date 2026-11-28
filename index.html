@@ -381,7 +381,9 @@ async function fetchRates(kind, tariff, which, from, to) {
   const url = `${API}/products/${productOf(tariff)}/${kind}-tariffs/${tariff}/${which}/` +
     qs({period_from: new Date(from).toISOString(), period_to: new Date(to).toISOString(), page_size: 1500});
   const res = await getAll(url);
-  return res.map(r => ({s: Date.parse(r.valid_from), e: r.valid_to ? Date.parse(r.valid_to) : Infinity, v: r.value_exc_vat}));
+  // the API lists newest first; lookup() and the charts need oldest first
+  return res.map(r => ({s: Date.parse(r.valid_from), e: r.valid_to ? Date.parse(r.valid_to) : Infinity, v: r.value_exc_vat}))
+    .sort((a, b) => a.s - b.s);
 }
 async function ratesForAgreements(kind, agreements, which, from, to) {
   let list = [];
