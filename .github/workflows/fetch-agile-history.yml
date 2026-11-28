@@ -17,7 +17,7 @@ jobs:
       - name: Download rates
         run: |
           mkdir -p data
-          python3 notify/fixed_gas_offers.py data/octopus-fixed-offers-G.csv G
+          python3 notify/gas_rates_now.py G
       - name: Commit CSV
         run: |
           git config user.name "github-actions[bot]"
